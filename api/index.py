@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Request
 
 app = FastAPI()
-VERSION = "v11"
+VERSION = "v12"
 KEY = "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
@@ -252,21 +252,11 @@ def get_prompt(body):
 
 @app.get("/tkk")
 def tkk():
-    out = {"version": VERSION}
-    for url in TKK_URLS:
-        try:
-            js = fetch_js(url)
-            i = js.find("tkk")
-            out[url] = {
-                "len": len(js),
-                "found": find_tkk(js),
-                "head": js[:150],
-                "near": js[max(0, i - 40):i + 100] if i >= 0 else None,
-            }
-        except Exception as e:
-            out[url] = repr(e)
-    return out
-
+    try:
+        js = fetch_js(TKK_URLS[0])
+    except Exception as e:
+        return {"error": repr(e)}
+    return {"version": VERSION, "len": len(js), "js": js}
 
 @app.get("/test")
 def test(q: str = "小猫咪是软乎乎的小崽子[咻~]", tl: str = "ar",
