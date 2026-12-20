@@ -32,9 +32,10 @@ def extract_text_and_lang(text):
 def google_translate_chrome(text, target_lang="ar"):
   if not text.strip():
     return ""
-  host = "translate.googleapis.com"
-  path = "/translate_a/t"
-  url = f"https://{host}{path}?client=dict-chrome-ex&sl=auto&tl={target_lang}&dt=t"
+  url = (
+      "translate.googleapis.com"
+      f"?client=dict-chrome-ex&sl=auto&tl={target_lang}&dt=t"
+  )
   data = urllib.parse.urlencode({"q": text}).encode("utf-8")
   req = urllib.request.Request(
       url,
@@ -53,6 +54,7 @@ def google_translate_chrome(text, target_lang="ar"):
         return "".join([item[0] for item in result if item and item[0]])
       return str(result[0])
     return text
+
 
 
 def split_text(text, max_chars=4950):
