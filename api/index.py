@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Request
 
 app = FastAPI()
-VERSION = "v7"
+VERSION = "v9"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
@@ -158,6 +158,17 @@ def test(q: str = "小猫咪是软乎乎的小崽子[咻~]", tl: str = "ar",
          sl: str = "", m: str = ""):
     out, info = translate(q, tl, sl or None, m or None)
     return {**info, "result": out}
+               @app.get("/compare")
+def compare(q: str, tl: str = "ar"):
+    combos = [(sl, m) for sl in ("zh-TW", "zh-CN", "auto")
+              for m in ("batch", "html", "single")]
+
+    def run(c):
+        out, info = translate(q, tl, c[0], c[1])
+        return f"{c[0]} | {c[1]} | {info['methods'][0]}", out
+
+    with ThreadPoolExecutor(max_workers=9) as ex:
+        return dict(ex.map(run, combos))
 
 
 @app.get("/v1/models")
