@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Request
 
 app = FastAPI()
-VERSION = "v10"
+VERSION = "v11"
 KEY = "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
@@ -25,22 +25,38 @@ def post(url, data, timeout=8, raw=False):
     return body if raw else json.loads(body)
 
 
+TKK_URLS = (
+    "https://translate.googleapis.com/translate_a/element.js",
+    "https://translate.googleapis.com/translate_a/element.js"
+    "?cb=googleTranslateElementInit",
+    "https://translate.google.com/translate_a/element.js",
+)
+
+
+def fetch_js(url):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=6) as r:
+        return r.read().decode("utf-8", "ignore")
+
+
+def find_tkk(js):
+    m = (re.search(r"ctkk\W{1,12}(\d+\.\d+)", js)
+         or re.search(r"tkk\W{1,12}(\d+\.\d+)", js))
+    return m.group(1) if m else None
+
+
 def get_tkk():
     if _TKK["v"] and time.time() - _TKK["t"] < 1800:
         return _TKK["v"]
-    for url in ("https://translate.googleapis.com/translate_a/element.js",
-                "https://translate.google.com/translate_a/element.js"):
+    for url in TKK_URLS:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=6) as r:
-                js = r.read().decode("utf-8", "ignore")
+            v = find_tkk(fetch_js(url))
         except Exception:
             continue
-        m = re.search(r"_ctkk['\"]?\s*[:=]\s*['\"](\d+\.\d+)['\"]", js)
-        if m:
-            _TKK["v"] = m.group(1)
+        if v:
+            _TKK["v"] = v
             _TKK["t"] = time.time()
-            return m.group(1)
+            return v
     raise ValueError("ctkk not found")
 
 
@@ -236,10 +252,20 @@ def get_prompt(body):
 
 @app.get("/tkk")
 def tkk():
-    try:
-        return {"tkk": get_tkk()}
-    except Exception as e:
-        return {"error": repr(e)}
+    out = {"version": VERSION}
+    for url in TKK_URLS:
+        try:
+            js = fetch_js(url)
+            i = js.find("tkk")
+            out[url] = {
+                "len": len(js),
+                "found": find_tkk(js),
+                "head": js[:150],
+                "near": js[max(0, i - 40):i + 100] if i >= 0 else None,
+            }
+        except Exception as e:
+            out[url] = repr(e)
+    return out
 
 
 @app.get("/test")
