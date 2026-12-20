@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Request
 
 app = FastAPI()
-VERSION = "v9"
+VERSION = "v10"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
@@ -197,3 +197,39 @@ async def chat(req: Request):
         "usage": {"prompt_tokens": 0, "completion_tokens": 0,
                   "total_tokens": 0},
     }
+      
+@app.get("/probe")
+def probe(q: str = "南夫人不知道那八卦系統到底是什麼",
+          sl: str = "zh-TW", tl: str = "ar"):
+    import urllib.error
+    ext = "chrome-extension://bpoadfkcbjbfhfodiogcnhhhpibjhbnh"
+    heads = {
+        "plain": {},
+        "ext": {"Origin": ext, "Referer": ext + "/"},
+        "gref": {"Origin": "https://translate.google.com",
+                 "Referer": "https://translate.google.com/"},
+    }
+    hosts = ["translate.googleapis.com", "translate.google.com"]
+    clients = ["te", "tee", "gtx"]
+    jobs = [(h, c, k) for h in hosts for c in clients for k in heads]
+
+    def run(job):
+        host, c, k = job
+        url = (f"https://{host}/translate_a/t?anno=3&client={c}&v=1.0"
+               f"&format=html&sl={sl}&tl={tl}")
+        hd = {"User-Agent": UA,
+              "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+              **heads[k]}
+        req = urllib.request.Request(
+            url, data=urllib.parse.urlencode({"q": q}).encode(), headers=hd)
+        name = f"{host} | {c} | {k}"
+        try:
+            with urllib.request.urlopen(req, timeout=6) as r:
+                return name, r.read().decode()[:150]
+        except urllib.error.HTTPError as e:
+            return name, f"HTTP {e.code}"
+        except Exception as e:
+            return name, repr(e)[:80]
+
+    with ThreadPoolExecutor(max_workers=18) as ex:
+        return dict(ex.map(run, jobs))
