@@ -4,14 +4,14 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Request
 
 app = FastAPI()
-VERSION = "v12"
-KEY = "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"
+VERSION = "v13"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
 LIMIT = 4999
 OVERHEAD = 14
-_TKK = {"v": None, "t": 0.0}
+PA_URL = "https://translate-pa.googleapis.com/v1/translateHtml"
+PA_KEY = "AIzaSyATBXajvzQLTDHEQbcpq0Ihe0vWDHmO520"
 
 
 def post(url, data, timeout=8, raw=False):
@@ -23,68 +23,6 @@ def post(url, data, timeout=8, raw=False):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         body = r.read().decode()
     return body if raw else json.loads(body)
-
-
-TKK_URLS = (
-    "https://translate.googleapis.com/translate_a/element.js",
-    "https://translate.googleapis.com/translate_a/element.js"
-    "?cb=googleTranslateElementInit",
-    "https://translate.google.com/translate_a/element.js",
-)
-
-
-def fetch_js(url):
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=6) as r:
-        return r.read().decode("utf-8", "ignore")
-
-
-def find_tkk(js):
-    m = (re.search(r"ctkk\W{1,12}(\d+\.\d+)", js)
-         or re.search(r"tkk\W{1,12}(\d+\.\d+)", js))
-    return m.group(1) if m else None
-
-
-def get_tkk():
-    if _TKK["v"] and time.time() - _TKK["t"] < 1800:
-        return _TKK["v"]
-    for url in TKK_URLS:
-        try:
-            v = find_tkk(fetch_js(url))
-        except Exception:
-            continue
-        if v:
-            _TKK["v"] = v
-            _TKK["t"] = time.time()
-            return v
-    raise ValueError("ctkk not found")
-
-
-def _rot(a, b):
-    c = 0
-    while c < len(b) - 2:
-        d = b[c + 2]
-        d = ord(d) - 87 if d >= "a" else int(d)
-        d = (a % 0x100000000) >> d if b[c + 1] == "+" else a << d
-        a = (a + d) & 0xFFFFFFFF if b[c] == "+" else a ^ d
-        c += 3
-    return a
-
-
-def make_tk(text, tkk):
-    parts = tkk.split(".")
-    h = int(parts[0])
-    seed = int(parts[1]) if len(parts) > 1 else 0
-    a = h
-    for v in text.encode("utf-8"):
-        a += v
-        a = _rot(a, "+-a^+6")
-    a = _rot(a, "+-3^+b+-f")
-    a ^= seed
-    if a < 0:
-        a = (a & 2147483647) + 2147483648
-    a %= 1000000
-    return f"{a}.{a ^ h}"
 
 
 def lang_of(text):
@@ -111,35 +49,41 @@ def chunk(paras):
     return out
 
 
-def parse_te(res, n):
-    first = res[0] if isinstance(res, list) else res
-    if isinstance(first, list):
-        first = first[0]
-    found = re.findall(r"<a\s+i\s*=\s*['\"]?(\d+)['\"]?\s*>(.*?)</a\s*>",
-                       first, re.S | re.I)
-    m = {}
-    for i, t in found:
-        t = re.sub(r"<i>.*?</i>", "", t, flags=re.S | re.I)
-        m[int(i)] = unescape(re.sub(r"<[^>]+>", "", t)).strip()
-    if len(m) < n:
-        raise ValueError(f"te parse {len(m)}/{n}: {str(first)[:160]}")
-    return [m[i] for i in range(n)]
+def pa_call(texts, sl, tl, client):
+    body = json.dumps([[texts, sl, tl], client],
+                      ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        PA_URL, data=body,
+        headers={"User-Agent": UA,
+                 "Content-Type": "application/json+protobuf",
+                 "X-Goog-API-Key": PA_KEY})
+    with urllib.request.urlopen(req, timeout=7) as r:
+        return json.loads(r.read().decode("utf-8"))
 
 
-def tr_te(paras, sl, tl):
-    html = "".join(f"<a i={i}>{escape(p, quote=False)}</a>"
-                   for i, p in enumerate(paras))
-    tk = make_tk(html, get_tkk())
-    base = ("https://translate.googleapis.com/translate_a/t?anno=3"
-            "&client=te_lib&format=html&v=1.0&logld=vTE_20200210_00"
-            f"&sl={sl}&tl={tl}&sp=nmt&tc=1&sr=1&tk={tk}")
+def tr_pa(paras, sl, tl):
+    texts = [escape(p, quote=False) for p in paras]
     last = None
-    for url in (base + f"&key={KEY}", base):
+    for client in ("te_lib", "wt_lib"):
         try:
-            return parse_te(post(url, {"q": html}), len(paras))
+            res = pa_call(texts, sl, tl, client)
+            out = [unescape(t or "").strip() for t in res[0]]
+            if len(out) != len(paras):
+                raise ValueError(f"pa count {len(out)}/{len(paras)}")
+            return out
         except Exception as e:
             last = e
     raise last
+
+
+def tr_pab(paras, sl, tl):
+    text = "<br>".join(escape(p, quote=False) for p in paras)
+    res = pa_call([text], sl, tl, "te_lib")
+    parts = re.split(r"\s*<br\s*/?>\s*", res[0][0])
+    out = [unescape(x).strip() for x in parts]
+    if len(out) != len(paras):
+        raise ValueError(f"pab count {len(out)}/{len(paras)}")
+    return out
 
 
 def tr_batch(paras, sl, tl):
@@ -205,7 +149,7 @@ def tr_single(paras, sl, tl):
 def translate_chunk(args):
     paras, sl, tl, only = args
     errs = []
-    steps = [("te", tr_te), ("html", tr_html),
+    steps = [("pa", tr_pa), ("pab", tr_pab), ("html", tr_html),
              ("batch", tr_batch), ("single", tr_single)]
     if only:
         steps = [s for s in steps if s[0] == only]
@@ -250,14 +194,6 @@ def get_prompt(body):
     return ""
 
 
-@app.get("/tkk")
-def tkk():
-    try:
-        js = fetch_js(TKK_URLS[0])
-    except Exception as e:
-        return {"error": repr(e)}
-    return {"version": VERSION, "len": len(js), "js": js}
-
 @app.get("/test")
 def test(q: str = "小猫咪是软乎乎的小崽子[咻~]", tl: str = "ar",
          sl: str = "", m: str = ""):
@@ -267,14 +203,14 @@ def test(q: str = "小猫咪是软乎乎的小崽子[咻~]", tl: str = "ar",
 
 @app.get("/compare")
 def compare(q: str, tl: str = "ar"):
-    combos = [(sl, m) for sl in ("zh-TW", "zh-CN", "auto")
-              for m in ("te", "html", "batch", "single")]
+    combos = [(sl, m) for sl in ("zh-TW", "auto")
+              for m in ("pa", "pab", "html", "batch")]
 
     def run(c):
         out, info = translate(q, tl, c[0], c[1])
         return f"{c[0]} | {c[1]} | {info['methods'][0]}", out
 
-    with ThreadPoolExecutor(max_workers=12) as ex:
+    with ThreadPoolExecutor(max_workers=8) as ex:
         return dict(ex.map(run, combos))
 
 
