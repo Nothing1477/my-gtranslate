@@ -5,11 +5,13 @@ from fastapi import FastAPI, Request
 
 app = FastAPI()
 VERSION = "v10"
+KEY = "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
 LIMIT = 4999
 OVERHEAD = 14
+_TKK = {"v": None, "t": 0.0}
 
 
 def post(url, data, timeout=8, raw=False):
@@ -21,6 +23,52 @@ def post(url, data, timeout=8, raw=False):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         body = r.read().decode()
     return body if raw else json.loads(body)
+
+
+def get_tkk():
+    if _TKK["v"] and time.time() - _TKK["t"] < 1800:
+        return _TKK["v"]
+    for url in ("https://translate.googleapis.com/translate_a/element.js",
+                "https://translate.google.com/translate_a/element.js"):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=6) as r:
+                js = r.read().decode("utf-8", "ignore")
+        except Exception:
+            continue
+        m = re.search(r"_ctkk['\"]?\s*[:=]\s*['\"](\d+\.\d+)['\"]", js)
+        if m:
+            _TKK["v"] = m.group(1)
+            _TKK["t"] = time.time()
+            return m.group(1)
+    raise ValueError("ctkk not found")
+
+
+def _rot(a, b):
+    c = 0
+    while c < len(b) - 2:
+        d = b[c + 2]
+        d = ord(d) - 87 if d >= "a" else int(d)
+        d = (a % 0x100000000) >> d if b[c + 1] == "+" else a << d
+        a = (a + d) & 0xFFFFFFFF if b[c] == "+" else a ^ d
+        c += 3
+    return a
+
+
+def make_tk(text, tkk):
+    parts = tkk.split(".")
+    h = int(parts[0])
+    seed = int(parts[1]) if len(parts) > 1 else 0
+    a = h
+    for v in text.encode("utf-8"):
+        a += v
+        a = _rot(a, "+-a^+6")
+    a = _rot(a, "+-3^+b+-f")
+    a ^= seed
+    if a < 0:
+        a = (a & 2147483647) + 2147483648
+    a %= 1000000
+    return f"{a}.{a ^ h}"
 
 
 def lang_of(text):
@@ -45,6 +93,37 @@ def chunk(paras):
     if cur:
         out.append(cur)
     return out
+
+
+def parse_te(res, n):
+    first = res[0] if isinstance(res, list) else res
+    if isinstance(first, list):
+        first = first[0]
+    found = re.findall(r"<a\s+i\s*=\s*['\"]?(\d+)['\"]?\s*>(.*?)</a\s*>",
+                       first, re.S | re.I)
+    m = {}
+    for i, t in found:
+        t = re.sub(r"<i>.*?</i>", "", t, flags=re.S | re.I)
+        m[int(i)] = unescape(re.sub(r"<[^>]+>", "", t)).strip()
+    if len(m) < n:
+        raise ValueError(f"te parse {len(m)}/{n}: {str(first)[:160]}")
+    return [m[i] for i in range(n)]
+
+
+def tr_te(paras, sl, tl):
+    html = "".join(f"<a i={i}>{escape(p, quote=False)}</a>"
+                   for i, p in enumerate(paras))
+    tk = make_tk(html, get_tkk())
+    base = ("https://translate.googleapis.com/translate_a/t?anno=3"
+            "&client=te_lib&format=html&v=1.0&logld=vTE_20200210_00"
+            f"&sl={sl}&tl={tl}&sp=nmt&tc=1&sr=1&tk={tk}")
+    last = None
+    for url in (base + f"&key={KEY}", base):
+        try:
+            return parse_te(post(url, {"q": html}), len(paras))
+        except Exception as e:
+            last = e
+    raise last
 
 
 def tr_batch(paras, sl, tl):
@@ -110,7 +189,8 @@ def tr_single(paras, sl, tl):
 def translate_chunk(args):
     paras, sl, tl, only = args
     errs = []
-    steps = [("batch", tr_batch), ("html", tr_html), ("single", tr_single)]
+    steps = [("te", tr_te), ("html", tr_html),
+             ("batch", tr_batch), ("single", tr_single)]
     if only:
         steps = [s for s in steps if s[0] == only]
     for name, fn in steps:
@@ -154,6 +234,14 @@ def get_prompt(body):
     return ""
 
 
+@app.get("/tkk")
+def tkk():
+    try:
+        return {"tkk": get_tkk()}
+    except Exception as e:
+        return {"error": repr(e)}
+
+
 @app.get("/test")
 def test(q: str = "小猫咪是软乎乎的小崽子[咻~]", tl: str = "ar",
          sl: str = "", m: str = ""):
@@ -164,13 +252,13 @@ def test(q: str = "小猫咪是软乎乎的小崽子[咻~]", tl: str = "ar",
 @app.get("/compare")
 def compare(q: str, tl: str = "ar"):
     combos = [(sl, m) for sl in ("zh-TW", "zh-CN", "auto")
-              for m in ("batch", "html", "single")]
+              for m in ("te", "html", "batch", "single")]
 
     def run(c):
         out, info = translate(q, tl, c[0], c[1])
         return f"{c[0]} | {c[1]} | {info['methods'][0]}", out
 
-    with ThreadPoolExecutor(max_workers=9) as ex:
+    with ThreadPoolExecutor(max_workers=12) as ex:
         return dict(ex.map(run, combos))
 
 
@@ -197,39 +285,3 @@ async def chat(req: Request):
         "usage": {"prompt_tokens": 0, "completion_tokens": 0,
                   "total_tokens": 0},
     }
-      
-@app.get("/probe")
-def probe(q: str = "南夫人不知道那八卦系統到底是什麼",
-          sl: str = "zh-TW", tl: str = "ar"):
-    import urllib.error
-    ext = "chrome-extension://bpoadfkcbjbfhfodiogcnhhhpibjhbnh"
-    heads = {
-        "plain": {},
-        "ext": {"Origin": ext, "Referer": ext + "/"},
-        "gref": {"Origin": "https://translate.google.com",
-                 "Referer": "https://translate.google.com/"},
-    }
-    hosts = ["translate.googleapis.com", "translate.google.com"]
-    clients = ["te", "tee", "gtx"]
-    jobs = [(h, c, k) for h in hosts for c in clients for k in heads]
-
-    def run(job):
-        host, c, k = job
-        url = (f"https://{host}/translate_a/t?anno=3&client={c}&v=1.0"
-               f"&format=html&sl={sl}&tl={tl}")
-        hd = {"User-Agent": UA,
-              "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-              **heads[k]}
-        req = urllib.request.Request(
-            url, data=urllib.parse.urlencode({"q": q}).encode(), headers=hd)
-        name = f"{host} | {c} | {k}"
-        try:
-            with urllib.request.urlopen(req, timeout=6) as r:
-                return name, r.read().decode()[:150]
-        except urllib.error.HTTPError as e:
-            return name, f"HTTP {e.code}"
-        except Exception as e:
-            return name, repr(e)[:80]
-
-    with ThreadPoolExecutor(max_workers=18) as ex:
-        return dict(ex.map(run, jobs))
