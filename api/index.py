@@ -1,25 +1,26 @@
-import json, re, time, urllib.request, urllib.parse
+import json, re, time, random, urllib.request, urllib.parse
 from html import escape, unescape
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Request
 
 app = FastAPI()
-VERSION = "v4"
-KEY = "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"
+VERSION = "v6"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
 LIMIT = 4999
-OVERHEAD = 14  # tag cost per paragraph
+OVERHEAD = 14
 
 
-def post(url, data, timeout=8):
+def post(url, data, timeout=8, raw=False):
     req = urllib.request.Request(
         url, data=urllib.parse.urlencode(data).encode(),
         headers={"User-Agent": UA,
-                 "Content-Type": "application/x-www-form-urlencoded"})
+                 "Referer": "https://translate.google.com/",
+                 "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode())
+        body = r.read().decode()
+    return body if raw else json.loads(body)
 
 
 def lang_of(text):
@@ -42,6 +43,30 @@ def chunk(paras):
     if cur:
         out.append(cur)
     return out
+
+
+def tr_batch(paras, sl, tl):
+    inner = json.dumps([["\n".join(paras), sl, tl, True], [None]],
+                       ensure_ascii=False)
+    freq = json.dumps([[["MkEWBc", inner, None, "generic"]]],
+                      ensure_ascii=False)
+    url = ("https://translate.google.com/_/TranslateWebserverUi/data/batchexecute"
+           "?rpcids=MkEWBc&source-path=%2F"
+           "&bl=boq_translate-webserver_20240101.00_p0&hl=en"
+           "&soc-app=1&soc-platform=1&soc-device=1"
+           f"&_reqid={random.randint(100000, 999999)}&rt=c")
+    body = post(url, {"f.req": freq}, raw=True)
+    for line in body.split("\n"):
+        if '"wrb.fr"' in line:
+            outer = json.loads(line)
+            data = json.loads(outer[0][2])
+            segs = data[1][0][0][5]
+            text = "".join(s[0] for s in segs if s and s[0])
+            out = text.split("\n")
+            if len(out) != len(paras):
+                raise ValueError(f"line mismatch {len(out)}/{len(paras)}")
+            return [x.strip() for x in out]
+    raise ValueError("no wrb.fr in response")
 
 
 def tr_html(paras, sl, tl):
@@ -72,6 +97,7 @@ def tr_html(paras, sl, tl):
         raise ValueError(f"parse mismatch {len(m)}/{len(paras)}")
     return [m[i] for i in range(len(paras))]
 
+
 def tr_single(paras, sl, tl):
     res = post(
         f"https://translate.googleapis.com/translate_a/single?client=gtx"
@@ -81,20 +107,21 @@ def tr_single(paras, sl, tl):
 
 def translate_chunk(args):
     paras, sl, tl = args
-    err = ""
-    for _ in range(2):
-        try:
-            return tr_html(paras, sl, tl), "html", ""
-        except Exception as e:
-            err = repr(e)
-            time.sleep(0.3)
+    errs = []
+    for name, fn in (("batch", tr_batch), ("html", tr_html)):
+        for _ in range(2):
+            try:
+                return fn(paras, sl, tl), name, errs
+            except Exception as e:
+                errs.append(f"{name}: {e!r}")
+                time.sleep(0.3)
     try:
         out = tr_single(paras, sl, tl)
         if len(out) != len(paras):
             out = ["\n".join(out)]
-        return out, "single", err
+        return out, "single", errs
     except Exception as e:
-        return paras, "failed", err + " | " + repr(e)
+        return paras, "failed", errs + [f"single: {e!r}"]
 
 
 def translate(text, tl):
@@ -110,7 +137,7 @@ def translate(text, tl):
         out[i] = t
     info = {"version": VERSION, "sl": sl,
             "methods": [r[1] for r in results],
-            "errors": [r[2] for r in results if r[2]]}
+            "errors": [e for r in results for e in r[2]]}
     return "\n".join(out), info
 
 
