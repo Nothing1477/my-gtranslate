@@ -1,0 +1,2 @@
+fastapi
+deep-translator
