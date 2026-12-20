@@ -29,6 +29,8 @@ def lang_of(text):
     if re.search(r"[\u3040-\u30ff]", text):
         return "ja"
     if re.search(r"[\u4e00-\u9fff]", text):
+        if re.search(r"[們這個來說對時會開學國與為將過還從麼裡樣聽見買賣愛歡雖點應貓媽]", text):
+            return "zh-TW"
         return "zh-CN"
     return "auto"
 
@@ -106,31 +108,32 @@ def tr_single(paras, sl, tl):
 
 
 def translate_chunk(args):
-    paras, sl, tl = args
+    paras, sl, tl, only = args
     errs = []
-    for name, fn in (("batch", tr_batch), ("html", tr_html)):
+    steps = [("html", tr_html), ("batch", tr_batch), ("single", tr_single)]
+    if only:
+        steps = [s for s in steps if s[0] == only]
+    for name, fn in steps:
         for _ in range(2):
             try:
-                return fn(paras, sl, tl), name, errs
+                out = fn(paras, sl, tl)
+                if len(out) != len(paras):
+                    out = ["\n".join(out)]
+                return out, name, errs
             except Exception as e:
                 errs.append(f"{name}: {e!r}")
                 time.sleep(0.3)
-    try:
-        out = tr_single(paras, sl, tl)
-        if len(out) != len(paras):
-            out = ["\n".join(out)]
-        return out, "single", errs
-    except Exception as e:
-        return paras, "failed", errs + [f"single: {e!r}"]
+    return paras, "failed", errs
 
 
-def translate(text, tl):
-    sl = lang_of(text)
+def translate(text, tl, sl=None, only=None):
+    sl = sl or lang_of(text)
     paras = [p.strip() for p in text.split("\n")]
     idx = [i for i, p in enumerate(paras) if p]
     chunks = chunk([paras[i] for i in idx])
     with ThreadPoolExecutor(max_workers=6) as ex:
-        results = list(ex.map(translate_chunk, [(c, sl, tl) for c in chunks]))
+        results = list(ex.map(translate_chunk,
+                              [(c, sl, tl, only) for c in chunks]))
     flat = [t for r in results for t in r[0]]
     out = list(paras)
     for i, t in zip(idx, flat):
@@ -139,7 +142,6 @@ def translate(text, tl):
             "methods": [r[1] for r in results],
             "errors": [e for r in results for e in r[2]]}
     return "\n".join(out), info
-
 
 def get_prompt(body):
     for m in reversed(body.get("messages", [])):
@@ -152,8 +154,9 @@ def get_prompt(body):
 
 
 @app.get("/test")
-def test(q: str = "小猫咪是软乎乎的小崽子[咻~]", tl: str = "ar"):
-    out, info = translate(q, tl)
+def test(q: str = "小猫咪是软乎乎的小崽子[咻~]", tl: str = "ar",
+         sl: str = "", m: str = ""):
+    out, info = translate(q, tl, sl or None, m or None)
     return {**info, "result": out}
 
 
