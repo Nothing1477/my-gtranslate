@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Request
 
 app = FastAPI()
-VERSION = "v3"
+VERSION = "v4"
 KEY = "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
@@ -47,10 +47,20 @@ def chunk(paras):
 def tr_html(paras, sl, tl):
     html = "".join(f"<{TAGS[i%4]} i={i}>{escape(p, quote=False)}</{TAGS[i%4]}>"
                    for i, p in enumerate(paras))
-    res = post(
-        f"https://translate.googleapis.com/translate_a/t?client=te_lib"
-        f"&format=html&v=1.0&key={KEY}&sl={sl}&tl={tl}&tc=1&sr=1&anno=3",
-        {"q": html})
+    last = None
+    for url in (
+        f"https://translate.google.com/translate_a/t?client=webapp"
+        f"&sl={sl}&tl={tl}&hl={tl}&format=html&v=1.0&tc=1&sr=1",
+        f"https://translate.googleapis.com/translate_a/t?client=gtx"
+        f"&format=html&sl={sl}&tl={tl}&dt=t",
+    ):
+        try:
+            res = post(url, {"q": html})
+            break
+        except Exception as e:
+            last = e
+    else:
+        raise last
     first = res[0] if isinstance(res, list) else res
     if isinstance(first, list):
         first = first[0]
@@ -61,7 +71,6 @@ def tr_html(paras, sl, tl):
     if len(m) < len(paras):
         raise ValueError(f"parse mismatch {len(m)}/{len(paras)}")
     return [m[i] for i in range(len(paras))]
-
 
 def tr_single(paras, sl, tl):
     res = post(
