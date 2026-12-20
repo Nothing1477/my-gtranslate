@@ -110,7 +110,7 @@ def tr_single(paras, sl, tl):
 def translate_chunk(args):
     paras, sl, tl, only = args
     errs = []
-    steps = [("html", tr_html), ("batch", tr_batch), ("single", tr_single)]
+    steps = [("batch", tr_batch), ("html", tr_html), ("single", tr_single)]
     if only:
         steps = [s for s in steps if s[0] == only]
     for name, fn in steps:
@@ -143,6 +143,7 @@ def translate(text, tl, sl=None, only=None):
             "errors": [e for r in results for e in r[2]]}
     return "\n".join(out), info
 
+
 def get_prompt(body):
     for m in reversed(body.get("messages", [])):
         c = m.get("content", "")
@@ -158,7 +159,9 @@ def test(q: str = "小猫咪是软乎乎的小崽子[咻~]", tl: str = "ar",
          sl: str = "", m: str = ""):
     out, info = translate(q, tl, sl or None, m or None)
     return {**info, "result": out}
-               @app.get("/compare")
+
+
+@app.get("/compare")
 def compare(q: str, tl: str = "ar"):
     combos = [(sl, m) for sl in ("zh-TW", "zh-CN", "auto")
               for m in ("batch", "html", "single")]
