@@ -81,7 +81,8 @@ def tr_pab(paras, sl, tl):
         raise ValueError(f"pab count {len(out)}/{len(paras)}")
     return out
 
-      def tr_batch(paras, sl, tl):
+
+def tr_batch(paras, sl, tl):
     inner = json.dumps([["\n".join(paras), sl, tl, True], [None]],
                        ensure_ascii=False)
     freq = json.dumps([[["MkEWBc", inner, None, "generic"]]],
@@ -140,6 +141,7 @@ def tr_single(paras, sl, tl):
         f"&sl={sl}&tl={tl}&dt=t&ie=UTF-8&oe=UTF-8", {"q": "\n".join(paras)})
     return "".join(s[0] for s in res[0] if s[0]).split("\n")
 
+
 def translate_chunk(args):
     paras, sl, tl, only = args
     errs = []
@@ -187,7 +189,8 @@ def get_prompt(body):
             return c
     return ""
 
-      @app.get("/test")
+
+@app.get("/test")
 def test(q: str = "小猫咪是软乎乎的小崽子[咻~]", tl: str = "ar",
          sl: str = "", m: str = ""):
     out, info = translate(q, tl, sl or None, m or None)
