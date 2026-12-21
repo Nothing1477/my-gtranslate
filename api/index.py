@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Request
 
 app = FastAPI()
-VERSION = "v14"
+VERSION = "v15"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
@@ -238,13 +238,14 @@ async def chat(req: Request):
                   "total_tokens": 0},
     }
 
-@app.get("/clients")
-def clients(q: str, tl: str = "ar", sl: str = "zh-TW"):
+
+@app.get("/langs")
+def langs(q: str, tl: str = "ar"):
     out = {}
-    for c in ("te_lib", "wt_lib", "te", "gtx"):
+    for sl in ("zh-TW", "zh-CN", "zh", "auto"):
         try:
-            res = pa_call([escape(q, quote=False)], sl, tl, c)
-            out[c] = unescape(res[0][0])
+            res = pa_call([escape(q, quote=False)], sl, tl, "te_lib")
+            out[sl] = unescape(res[0][0])
         except Exception as e:
-            out[c] = f"ERROR {e!r}"
+            out[sl] = f"ERROR {e!r}"
     return out
