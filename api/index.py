@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Request
 
 app = FastAPI()
-VERSION = "v15"
+VERSION = "v16"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
@@ -30,11 +30,8 @@ def lang_of(text):
         return "ko"
     if re.search(r"[\u3040-\u30ff]", text):
         return "ja"
-    if re.search(r"[\u4e00-\u9fff]", text):
-        if re.search(r"[們這個來說對時會開學國與為將過還從麼裡樣聽見買賣愛歡雖點應貓媽]", text):
-            return "zh-TW"
-        return "zh-CN"
-    return "auto"
+        if re.search(r"[\u4e00-\u9fff]", text):
+        return "auto"
 
 
 def chunk(paras):
