@@ -81,8 +81,7 @@ def tr_pab(paras, sl, tl):
         raise ValueError(f"pab count {len(out)}/{len(paras)}")
     return out
 
-
-def tr_batch(paras, sl, tl):
+      def tr_batch(paras, sl, tl):
     inner = json.dumps([["\n".join(paras), sl, tl, True], [None]],
                        ensure_ascii=False)
     freq = json.dumps([[["MkEWBc", inner, None, "generic"]]],
@@ -131,4 +130,103 @@ def tr_html(paras, sl, tl):
     m = {int(i): unescape(re.sub(r"<[^>]+>", "", t)).strip()
          for _, i, t in found}
     if len(m) < len(paras):
-        raise ValueError(f"parse mismatch {len(m)}/{len(par
+        raise ValueError(f"parse mismatch {len(m)}/{len(paras)}")
+    return [m[i] for i in range(len(paras))]
+
+
+def tr_single(paras, sl, tl):
+    res = post(
+        f"https://translate.googleapis.com/translate_a/single?client=gtx"
+        f"&sl={sl}&tl={tl}&dt=t&ie=UTF-8&oe=UTF-8", {"q": "\n".join(paras)})
+    return "".join(s[0] for s in res[0] if s[0]).split("\n")
+
+def translate_chunk(args):
+    paras, sl, tl, only = args
+    errs = []
+    steps = [("pa", tr_pa), ("pab", tr_pab), ("html", tr_html),
+             ("batch", tr_batch), ("single", tr_single)]
+    if only:
+        steps = [s for s in steps if s[0] == only]
+    for name, fn in steps:
+        for _ in range(2):
+            try:
+                out = fn(paras, sl, tl)
+                if len(out) != len(paras):
+                    out = ["\n".join(out)]
+                return out, name, errs
+            except Exception as e:
+                errs.append(f"{name}: {e!r}")
+                time.sleep(0.3)
+    return paras, "failed", errs
+
+
+def translate(text, tl, sl=None, only=None):
+    sl = sl or lang_of(text)
+    paras = [p.strip() for p in text.split("\n")]
+    idx = [i for i, p in enumerate(paras) if p]
+    chunks = chunk([paras[i] for i in idx])
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        results = list(ex.map(translate_chunk,
+                              [(c, sl, tl, only) for c in chunks]))
+    flat = [t for r in results for t in r[0]]
+    out = list(paras)
+    for i, t in zip(idx, flat):
+        out[i] = t
+    info = {"version": VERSION, "sl": sl,
+            "methods": [r[1] for r in results],
+            "errors": [e for r in results for e in r[2]]}
+    return "\n".join(out), info
+
+
+def get_prompt(body):
+    for m in reversed(body.get("messages", [])):
+        c = m.get("content", "")
+        if isinstance(c, list):
+            c = "".join(x.get("text", "") for x in c if isinstance(x, dict))
+        if m.get("role") == "user":
+            return c
+    return ""
+
+      @app.get("/test")
+def test(q: str = "小猫咪是软乎乎的小崽子[咻~]", tl: str = "ar",
+         sl: str = "", m: str = ""):
+    out, info = translate(q, tl, sl or None, m or None)
+    return {**info, "result": out}
+
+
+@app.get("/compare")
+def compare(q: str, tl: str = "ar"):
+    combos = [(sl, m) for sl in ("auto", "zh-TW")
+              for m in ("pa", "pab", "html", "batch")]
+
+    def run(c):
+        out, info = translate(q, tl, c[0], c[1])
+        return f"{c[0]} | {c[1]} | {info['methods'][0]}", out
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        return dict(ex.map(run, combos))
+
+
+@app.get("/v1/models")
+def models():
+    return {"object": "list",
+            "data": [{"id": "google-translate-free", "object": "model"}]}
+
+
+@app.post("/v1/chat/completions")
+async def chat(req: Request):
+    body = await req.json()
+    prompt = get_prompt(body)
+    tl = "en" if re.search(r"(?i)\b(into|to)\s+english\b", prompt) else "ar"
+    text = prompt.split("TEXT:", 1)[1] if "TEXT:" in prompt else prompt
+    out, _ = translate(text.strip(), tl)
+    return {
+        "id": "chatcmpl-gt", "object": "chat.completion",
+        "created": int(time.time()),
+        "model": body.get("model", "google-translate-free"),
+        "choices": [{"index": 0, "finish_reason": "stop",
+                     "message": {"role": "assistant",
+                                 "content": out + "\n<<<TERMS>>>"}}],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0,
+                  "total_tokens": 0},
+    }
