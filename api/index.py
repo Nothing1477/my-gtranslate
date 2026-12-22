@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Request
 
 app = FastAPI()
-VERSION = "v19"
+VERSION = "v20"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
@@ -296,6 +296,29 @@ def handle_special(prompt, tl):
     return None
 
 
+def translate_mode(text, tl, model):
+    m = re.sub(r"\s+", "", str(model)).lower()
+    if "en+ar" not in m or tl != "ar":
+        return translate(text, tl)[0]
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f_en = ex.submit(translate, text, "en")
+        f_ar = ex.submit(translate, text, "ar")
+        en = f_en.result()[0]
+        ar = f_ar.result()[0]
+    src = text.split("\n")
+    en_l, ar_l = en.split("\n"), ar.split("\n")
+    if not (len(src) == len(en_l) == len(ar_l)):
+        return ar
+    out = []
+    for s, e, a in zip(src, en_l, ar_l):
+        if s.strip():
+            out.append(e)
+            out.append(a)
+        else:
+            out.append("")
+    return "\n".join(out)
+
+
 @app.post("/v1/chat/completions")
 async def chat(req: Request):
     body = await req.json()
@@ -306,7 +329,7 @@ async def chat(req: Request):
         out, suffix = special, ""
     else:
         text = prompt.split("TEXT:", 1)[1] if "TEXT:" in prompt else prompt
-        out, _ = translate(text.strip(), tl)
+        out = translate_mode(text.strip(), tl, body.get("model", ""))
         suffix = "\n<<<TERMS>>>"
     return {
         "id": "chatcmpl-gt", "object": "chat.completion",
