@@ -4,8 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Request
 
 app = FastAPI()
-LOG = []
-VERSION = "v18"
+VERSION = "v19"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
@@ -211,11 +210,6 @@ def compare(q: str, tl: str = "ar"):
         return dict(ex.map(run, combos))
 
 
-@app.get("/debug")
-def debug():
-    return LOG
-
-
 @app.get("/v1/models")
 def models():
     return {"object": "list",
@@ -314,19 +308,6 @@ async def chat(req: Request):
         text = prompt.split("TEXT:", 1)[1] if "TEXT:" in prompt else prompt
         out, _ = translate(text.strip(), tl)
         suffix = "\n<<<TERMS>>>"
-    try:
-        LOG.append({
-            "t": int(time.time()),
-            "params": {k: v for k, v in body.items() if k != "messages"},
-            "messages": [{"role": m.get("role"),
-                          "content": str(m.get("content"))[:2500]}
-                         for m in body.get("messages", [])],
-            "marker": "TEXT:" in prompt,
-            "out": out[:2000]})
-        del LOG[:-8]
-        print("REQ", json.dumps(LOG[-1], ensure_ascii=False)[:6000])
-    except Exception:
-        pass
     return {
         "id": "chatcmpl-gt", "object": "chat.completion",
         "created": int(time.time()),
