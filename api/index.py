@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request
 
 app = FastAPI()
 LOG = []
-VERSION = "v17"
+VERSION = "v18"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
@@ -222,13 +222,98 @@ def models():
             "data": [{"id": "google-translate-free", "object": "model"}]}
 
 
+LANGS = {"arabic": "ar", "english": "en", "french": "fr", "spanish": "es",
+         "german": "de", "russian": "ru", "turkish": "tr", "indonesian": "id",
+         "japanese": "ja", "korean": "ko", "chinese": "zh-CN",
+         "portuguese": "pt", "italian": "it", "persian": "fa"}
+CH_WORD = {"ar": "الفصل", "en": "Chapter"}
+CH_RE = re.compile(r"^\s*第\s*(\d+)\s*章\s*(?:第\s*\d+\s*章)?\s*[:：]?\s*(.*)$")
+MARK_RE = re.compile(r"^=== ([A-Z ]+) ===[ \t]*$", re.M)
+NUM_RE = re.compile(r"^\s*(\d+)\s*[.)]\s*(.*)$")
+
+
+def target_lang(prompt):
+    head = re.split(r"TEXT:|TITLES:|^=== [A-Z]", prompt, maxsplit=1,
+                    flags=re.M)[0]
+    m = re.search(r"(?i)\b(?:into|to)\s+(" + "|".join(LANGS) + r")\b", head)
+    return LANGS[m.group(1).lower()] if m else "ar"
+
+
+def clean_note(t):
+    def rep(m):
+        s = m.group(0)
+        if len(s) > 32 or re.search(r"[\u4e00-\u9fff]", s):
+            return ""
+        return s
+    return re.sub(r"\s*[（(][^()（）]*[)）]", rep, t).strip()
+
+
+def do_titles(prompt, tl):
+    body = prompt.split("TITLES:", 1)[1]
+    items = []
+    for line in body.split("\n"):
+        m = NUM_RE.match(line)
+        if m:
+            items.append((m.group(1), m.group(2).strip()))
+    if not items:
+        return None
+    word = CH_WORD.get(tl)
+    parts = []
+    for _, t in items:
+        mm = CH_RE.match(t) if word else None
+        parts.append((mm.group(1), mm.group(2).strip()) if mm else (None, t))
+    rests = [r for _, r in parts if r]
+    tr = []
+    if rests:
+        tr = translate("\n".join(rests), tl)[0].split("\n")
+        if len(tr) != len(rests):
+            tr = [translate(r, tl)[0] for r in rests]
+    it = iter(tr)
+    lines = []
+    for (idx, _), (num, rest) in zip(items, parts):
+        t = clean_note(next(it)) if rest else ""
+        if num is not None:
+            t = f"{word} {num}: {t}" if t else f"{word} {num}"
+        lines.append(f"{idx}. {t}")
+    return "\n".join(lines)
+
+
+def do_meta(prompt, tl):
+    ms = list(MARK_RE.finditer(prompt))
+    if not ms:
+        return None
+    out = []
+    for i, m in enumerate(ms):
+        end = ms[i + 1].start() if i + 1 < len(ms) else len(prompt)
+        body = prompt[m.end():end].strip()
+        tr = translate(body, tl)[0] if body else ""
+        out.append(f"=== {m.group(1)} ===\n{tr}")
+    return "\n".join(out)
+
+
+def handle_special(prompt, tl):
+    try:
+        if "TITLES:" in prompt:
+            return do_titles(prompt, tl)
+        if "TEXT:" not in prompt and MARK_RE.search(prompt):
+            return do_meta(prompt, tl)
+    except Exception:
+        return None
+    return None
+
+
 @app.post("/v1/chat/completions")
 async def chat(req: Request):
     body = await req.json()
     prompt = get_prompt(body)
-    tl = "en" if re.search(r"(?i)\b(into|to)\s+english\b", prompt) else "ar"
-    text = prompt.split("TEXT:", 1)[1] if "TEXT:" in prompt else prompt
-    out, _ = translate(text.strip(), tl)
+    tl = target_lang(prompt)
+    special = handle_special(prompt, tl)
+    if special is not None:
+        out, suffix = special, ""
+    else:
+        text = prompt.split("TEXT:", 1)[1] if "TEXT:" in prompt else prompt
+        out, _ = translate(text.strip(), tl)
+        suffix = "\n<<<TERMS>>>"
     try:
         LOG.append({
             "t": int(time.time()),
@@ -248,7 +333,7 @@ async def chat(req: Request):
         "model": body.get("model", "google-translate-free"),
         "choices": [{"index": 0, "finish_reason": "stop",
                      "message": {"role": "assistant",
-                                 "content": out + "\n<<<TERMS>>>"}}],
+                                 "content": out + suffix}}],
         "usage": {"prompt_tokens": 0, "completion_tokens": 0,
                   "total_tokens": 0},
     }
