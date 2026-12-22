@@ -1,10 +1,29 @@
 import json, re, time, random, urllib.request, urllib.parse
+import os, hmac
 from html import escape, unescape
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 app = FastAPI()
-VERSION = "v20"
+API_KEY = os.environ.get("API_KEY", "")
+
+
+def authorized(auth_header, key_param=""):
+    if not API_KEY:
+        return True
+    token = str(auth_header or "").removeprefix("Bearer ").strip()
+    want = API_KEY.encode("utf-8")
+    return (hmac.compare_digest(token.encode("utf-8"), want)
+            or hmac.compare_digest(str(key_param).encode("utf-8"), want))
+
+
+def deny():
+    return JSONResponse(
+        {"error": {"message": "Invalid API key",
+                   "type": "invalid_request_error"}},
+        status_code=401)
+VERSION = "v21"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
@@ -192,13 +211,17 @@ def get_prompt(body):
 
 @app.get("/test")
 def test(q: str = "小猫咪是软乎乎的小崽子[咻~]", tl: str = "ar",
-         sl: str = "", m: str = ""):
+         sl: str = "", m: str = "", key: str = ""):
+    if not authorized("", key):
+        return {"version": VERSION}
     out, info = translate(q, tl, sl or None, m or None)
     return {**info, "result": out}
 
 
 @app.get("/compare")
-def compare(q: str, tl: str = "ar"):
+def compare(q: str, tl: str = "ar", key: str = ""):
+    if not authorized("", key):
+        return deny()
     combos = [(sl, m) for sl in ("auto", "zh-TW")
               for m in ("pa", "pab", "html", "batch")]
 
@@ -321,6 +344,8 @@ def translate_mode(text, tl, model):
 
 @app.post("/v1/chat/completions")
 async def chat(req: Request):
+    if not authorized(req.headers.get("authorization", "")):
+        return deny()
     body = await req.json()
     prompt = get_prompt(body)
     tl = target_lang(prompt)
