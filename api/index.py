@@ -23,7 +23,7 @@ def deny():
         {"error": {"message": "Invalid API key",
                    "type": "invalid_request_error"}},
         status_code=401)
-VERSION = "v21"
+VERSION = "v22"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
@@ -304,6 +304,8 @@ def do_meta(prompt, tl):
         end = ms[i + 1].start() if i + 1 < len(ms) else len(prompt)
         body = prompt[m.end():end].strip()
         tr = translate(body, tl)[0] if body else ""
+        if m.group(1).strip() == "TITLE":
+            tr = re.sub(r"(?<![.\u2026])[.\u3002]\s*$", "", tr.strip())
         out.append(f"=== {m.group(1)} ===\n{tr}")
     return "\n".join(out)
 
