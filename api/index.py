@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 app = FastAPI()
 API_KEY = os.environ.get("API_KEY", "")
+LOG = []
 
 
 def authorized(auth_header, key_param=""):
@@ -23,7 +24,7 @@ def deny():
         {"error": {"message": "Invalid API key",
                    "type": "invalid_request_error"}},
         status_code=401)
-VERSION = "v22"
+VERSION = "v23"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
@@ -233,6 +234,13 @@ def compare(q: str, tl: str = "ar", key: str = ""):
         return dict(ex.map(run, combos))
 
 
+@app.get("/debug")
+def debug(key: str = ""):
+    if not authorized("", key):
+        return {"version": VERSION}
+    return LOG
+
+
 @app.get("/v1/models")
 def models():
     return {"object": "list",
@@ -350,6 +358,21 @@ async def chat(req: Request):
         return deny()
     body = await req.json()
     prompt = get_prompt(body)
+    try:
+        if "TITLES:" not in prompt and not MARK_RE.search(prompt):
+            LOG.append({
+                "t": int(time.time()),
+                "model": body.get("model"),
+                "params": {k: v for k, v in body.items()
+                           if k not in ("messages", "model")},
+                "messages": [{"role": m.get("role"),
+                              "len": len(str(m.get("content"))),
+                              "head": str(m.get("content"))[:3000],
+                              "tail": str(m.get("content"))[-700:]}
+                             for m in body.get("messages", [])]})
+            del LOG[:-6]
+    except Exception:
+        pass
     tl = target_lang(prompt)
     special = handle_special(prompt, tl)
     if special is not None:
