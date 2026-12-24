@@ -7,7 +7,6 @@ from fastapi.responses import JSONResponse
 
 app = FastAPI()
 API_KEY = os.environ.get("API_KEY", "")
-LOG = []
 
 
 def authorized(auth_header, key_param=""):
@@ -24,7 +23,7 @@ def deny():
         {"error": {"message": "Invalid API key",
                    "type": "invalid_request_error"}},
         status_code=401)
-VERSION = "v23"
+VERSION = "v24"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
@@ -234,13 +233,6 @@ def compare(q: str, tl: str = "ar", key: str = ""):
         return dict(ex.map(run, combos))
 
 
-@app.get("/debug")
-def debug(key: str = ""):
-    if not authorized("", key):
-        return {"version": VERSION}
-    return LOG
-
-
 @app.get("/v1/models")
 def models():
     return {"object": "list",
@@ -352,34 +344,54 @@ def translate_mode(text, tl, model):
     return "\n".join(out)
 
 
+NUM_PAT = r"[0-9零一二三四五六七八九十百千两兩]+"
+PREFIX_RE = re.compile(
+    r"第\s*" + NUM_PAT + r"\s*[章回话話节節卷]|Chapter\s*\d+|제\s*\d+\s*[화장편]",
+    re.I)
+HEAD_RE = re.compile(
+    r"第\s*" + NUM_PAT + r"\s*[章回话話节節卷]|Chapter\s*\d+|\bCh\.?\s*\d+"
+    r"|제\s*\d+\s*[화장편]|\d+\s*화|\bEP\.?\s*\d+|Episode\s*\d+"
+    r"|番外|序章|楔子|终章|終章|后记|後記|Prologue|Epilogue", re.I)
+KEY_RE = re.compile(r"[\s\u3000:：.,，。!！?？\-—~·_]+")
+
+
+def dedupe_title(text):
+    out, prev_key, prev_head = [], None, False
+    nonempty, skip_blank, in_body = 0, False, False
+    for ln in text.split("\n"):
+        if not ln.strip():
+            if skip_blank:
+                continue
+            out.append(ln)
+            continue
+        skip_blank = False
+        if nonempty < 4 and not in_body:
+            nonempty += 1
+            head = bool(HEAD_RE.search(ln))
+            if not head:
+                in_body = True
+            key = KEY_RE.sub("", PREFIX_RE.sub("", ln))
+            if head and prev_head and key == prev_key:
+                skip_blank = True
+                continue
+            prev_key, prev_head = key, head
+        out.append(ln)
+    return "\n".join(out)
+
+
 @app.post("/v1/chat/completions")
 async def chat(req: Request):
     if not authorized(req.headers.get("authorization", "")):
         return deny()
     body = await req.json()
     prompt = get_prompt(body)
-    try:
-        if "TITLES:" not in prompt and not MARK_RE.search(prompt):
-            LOG.append({
-                "t": int(time.time()),
-                "model": body.get("model"),
-                "params": {k: v for k, v in body.items()
-                           if k not in ("messages", "model")},
-                "messages": [{"role": m.get("role"),
-                              "len": len(str(m.get("content"))),
-                              "head": str(m.get("content"))[:3000],
-                              "tail": str(m.get("content"))[-700:]}
-                             for m in body.get("messages", [])]})
-            del LOG[:-6]
-    except Exception:
-        pass
     tl = target_lang(prompt)
     special = handle_special(prompt, tl)
     if special is not None:
         out, suffix = special, ""
     else:
         text = prompt.split("TEXT:", 1)[1] if "TEXT:" in prompt else prompt
-        out = translate_mode(text.strip(), tl, body.get("model", ""))
+        out = translate_mode(dedupe_title(text.strip()), tl, body.get("model", ""))
         suffix = "\n<<<TERMS>>>"
     return {
         "id": "chatcmpl-gt", "object": "chat.completion",
