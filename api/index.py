@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 app = FastAPI()
 API_KEY = os.environ.get("API_KEY", "")
+LOG = []
 
 
 def authorized(auth_header, key_param=""):
@@ -23,7 +24,7 @@ def deny():
         {"error": {"message": "Invalid API key",
                    "type": "invalid_request_error"}},
         status_code=401)
-VERSION = "v25"
+VERSION = "v26"
 UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 TAGS = ["a", "b", "i", "u"]
@@ -233,6 +234,13 @@ def compare(q: str, tl: str = "ar", key: str = ""):
         return dict(ex.map(run, combos))
 
 
+@app.get("/debug")
+def debug(key: str = ""):
+    if not authorized("", key):
+        return {"version": VERSION}
+    return LOG
+
+
 @app.get("/v1/models")
 def models():
     return {"object": "list",
@@ -379,7 +387,19 @@ async def chat(req: Request):
         out, suffix = special, ""
     else:
         text = prompt.split("TEXT:", 1)[1] if "TEXT:" in prompt else prompt
-        out = translate_mode(strip_leading_headings(text.strip()), tl, body.get("model", ""))
+        clean = strip_leading_headings(text.strip())
+        out = translate_mode(clean, tl, body.get("model", ""))
+        try:
+            s_l, o_l = clean.split("\n"), out.split("\n")
+            prs = [{"src": s[:300], "out": o[:300]}
+                   for s, o in zip(s_l, o_l) if "@" in s or "#" in s]
+            if prs:
+                LOG.append({"t": int(time.time()),
+                            "same_len": len(s_l) == len(o_l),
+                            "pairs": prs[:30]})
+                del LOG[:-6]
+        except Exception:
+            pass
         suffix = "\n<<<TERMS>>>"
     return {
         "id": "chatcmpl-gt", "object": "chat.completion",
